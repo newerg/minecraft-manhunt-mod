@@ -12,7 +12,7 @@ import java.util.*;
 public class ManhuntCommand {
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("startgame")
-                .requires(src -> src.hasPermission(2))
+                .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
                 .then(Commands.argument("args", StringArgumentType.greedyString())
                         .executes(ctx -> {
                             String raw = StringArgumentType.getString(ctx, "args").trim();
@@ -47,7 +47,7 @@ public class ManhuntCommand {
                         })));
 
         dispatcher.register(Commands.literal("stopgame")
-                .requires(src -> src.hasPermission(2))
+                .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
                 .executes(ctx -> {
                     ManhuntManager.stopGame(ctx.getSource().getServer(), "§c[Manhunt] Игра остановлена администратором.");
                     return 1;
