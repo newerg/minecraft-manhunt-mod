@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "manhuntmod",
+  "version": "${version}",
+  "name": "Custom Manhunt Mod",
+  "description": "Серверный Manhunt с заморозкой охотников, компасом подсветки и штрафом возрождения.",
+  "authors": ["Custom"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.example.manhuntmod.ManhuntMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
