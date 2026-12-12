@@ -10,7 +10,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -31,7 +31,7 @@ import net.minecraft.world.level.GameType;
 import java.util.*;
 
 public class ManhuntManager {
-    private static final ResourceLocation FREEZE_MOD_ID = ResourceLocation.fromNamespaceAndPath("manhuntmod", "freeze_lock");
+private static final Identifier FREEZE_MOD_ID = Identifier.fromNamespaceAndPath("manhuntmod", "freeze_lock");
 
     private record FrozenAnchor(ServerLevel level, double x, double y, double z, float yaw, float pitch, long ticksLeft, boolean isDeathPenalty) {}
 
