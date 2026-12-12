@@ -1,6 +1,7 @@
 package com.example.manhuntmod;
 
 import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
@@ -10,6 +11,7 @@ import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -27,6 +29,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.LodestoneTracker;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.Level;
 import java.util.*;
 
 public class ManhuntManager {
@@ -41,6 +44,8 @@ public class ManhuntManager {
     private static final Set<UUID> allRunners = new HashSet<>();
     private static final Set<UUID> hunters = new HashSet<>();
     private static final Map<UUID, FrozenAnchor> frozenHunters = new HashMap<>();
+    // Хранит последний портал игрока в каждом измерении: UUID -> (Измерение -> Координаты портала)
+    private static final Map<UUID, Map<ResourceKey<Level>, BlockPos>> lastPortals = new HashMap<>();
 
     private static Component stopBtn() {
         return Component.literal(" [СТОП]").withStyle(s -> s.withColor(ChatFormatting.RED).withBold(true)
@@ -50,20 +55,14 @@ public class ManhuntManager {
 
     private static void setRunnerHearts(ServerPlayer p, double hearts) {
         AttributeInstance maxHp = p.getAttribute(Attributes.MAX_HEALTH);
-        if (maxHp != null) {
-            maxHp.setBaseValue(hearts * 2.0);
-        }
+        if (maxHp != null) maxHp.setBaseValue(hearts * 2.0);
         p.setHealth((float) (hearts * 2.0));
     }
 
     private static void resetPlayerMaxHealth(ServerPlayer p) {
         AttributeInstance maxHp = p.getAttribute(Attributes.MAX_HEALTH);
-        if (maxHp != null) {
-            maxHp.setBaseValue(20.0);
-        }
-        if (p.getHealth() > 20.0f) {
-            p.setHealth(20.0f);
-        }
+        if (maxHp != null) maxHp.setBaseValue(20.0);
+        if (p.getHealth() > 20.0f) p.setHealth(20.0f);
     }
 
     public static void startGame(MinecraftServer server, List<ServerPlayer> runners, long startDelay, long compassCd, long deathPenalty, double runnerHearts) {
@@ -113,16 +112,26 @@ public class ManhuntManager {
         allRunners.clear();
         hunters.clear();
         frozenHunters.clear();
+        lastPortals.clear();
         if (server != null && reason != null) server.getPlayerList().broadcastSystemMessage(Component.literal(reason), false);
     }
 
+    public static void onPlayerChangeWorld(ServerPlayer player, ServerLevel origin) {
+        if (!active || !aliveRunners.contains(player.getUUID())) return;
+        lastPortals.computeIfAbsent(player.getUUID(), k -> new HashMap<>()).put(origin.dimension(), player.blockPosition());
+    }
+
+    private static String getDimensionName(ResourceKey<Level> dim) {
+        if (dim == Level.OVERWORLD) return "Верхний мир";
+        if (dim == Level.NETHER) return "Незер (Ад)";
+        if (dim == Level.END) return "Энд (Край)";
+        return dim.identifier().getPath();
+    }
+
     private static void freezePlayer(ServerPlayer p, long ticks, boolean isDeathPenalty) {
-        if (isDeathPenalty) {
-            p.setGameMode(GameType.SPECTATOR);
-        }
+        if (isDeathPenalty) p.setGameMode(GameType.SPECTATOR);
         p.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, (int) ticks + 20, 1, false, false));
         p.addEffect(new MobEffectInstance(MobEffects.DARKNESS, (int) ticks + 20, 1, false, false));
-
         AttributeInstance speed = p.getAttribute(Attributes.MOVEMENT_SPEED);
         if (speed != null && !speed.hasModifier(FREEZE_MOD_ID)) speed.addTransientModifier(new AttributeModifier(FREEZE_MOD_ID, -1.0, AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL));
         AttributeInstance jump = p.getAttribute(Attributes.JUMP_STRENGTH);
@@ -168,34 +177,58 @@ public class ManhuntManager {
         if (frozenHunters.containsKey(hunter.getUUID()) || hunter.getCooldowns().isOnCooldown(stack)) return InteractionResult.FAIL;
 
         MinecraftServer server = ((ServerLevel) hunter.level()).getServer();
-        ServerPlayer nearest = null;
-        double bestDistSq = Double.MAX_VALUE;
+        ResourceKey<Level> hunterDim = hunter.level().dimension();
+        ServerPlayer nearestSameDim = null;
+        double bestSameDistSq = Double.MAX_VALUE;
+
+        ServerPlayer nearestOtherDim = null;
+        BlockPos nearestPortalPos = null;
+        double bestPortalDistSq = Double.MAX_VALUE;
 
         for (UUID runnerId : aliveRunners) {
             ServerPlayer r = server.getPlayerList().getPlayer(runnerId);
-            if (r != null && r.isAlive()) {
-                r.addEffect(new MobEffectInstance(MobEffects.GLOWING, 200, 0, false, false));
-                if (r.level() == hunter.level() && r.distanceToSqr(hunter) < bestDistSq) {
-                    bestDistSq = r.distanceToSqr(hunter);
-                    nearest = r;
-                }
-            }
-        }
+            if (r == null || !r.isAlive()) continue;
 
-        if (nearest != null) {
-            stack.set(DataComponents.LODESTONE_TRACKER, new LodestoneTracker(Optional.of(GlobalPos.of(nearest.level().dimension(), nearest.blockPosition())), false));
-            hunter.sendSystemMessage(Component.literal("§e[Компас] Ближайший выживший: §l" + nearest.getName().getString() + " §r§e(" + (int) Math.sqrt(bestDistSq) + " м). Подсветка на 10 сек!"));
-        } else {
-            hunter.sendSystemMessage(Component.literal("§e[Компас] Выжившие в другом измерении, подсветка на 10 сек активна!"));
-        }
+            // Свечение на 10 секунд всем живым выжившим
+            r.addEffect(new MobEffectInstance(MobEffects.GLOWING, 200, 0, false, false));
 
-        ((ServerLevel) hunter.level()).playSound(null, hunter.getX(), hunter.getY(), hunter.getZ(), SoundEvents.ENDER_EYE_DEATH, SoundSource.PLAYERS, 1.0f, 1.0f);
-        hunter.getCooldowns().addCooldown(stack, (int) compassCooldownTicks);
-        return InteractionResult.SUCCESS;
-    }
-
-    public static void onPlayerDeath(ServerPlayer player) {
-        if (!active) return;
+            if (r.level().dimension() == hunterDim) {
+double d = r.distanceToSqr(hunter);
+if (d < bestSameDistSq) {
+bestSameDistSq = d;
+nearestSameDim = r;
+}
+} else {
+Map<ResourceKey, BlockPos> portals = lastPortals.get(runnerId);
+BlockPos portalPos = portals != null ? portals.get(hunterDim) : null;
+double d = portalPos != null ? hunter.blockPosition().distSqr(portalPos) : Double.MAX_VALUE - 1;
+if (d < bestPortalDistSq) {
+bestPortalDistSq = d;
+nearestOtherDim = r;
+nearestPortalPos = portalPos;
+}
+}
+}
+if (nearestSameDim != null) {
+stack.set(DataComponents.LODESTONE_TRACKER, new LodestoneTracker(Optional.of(GlobalPos.of(hunterDim, nearestSameDim.blockPosition())), false));
+hunter.sendSystemMessage(Component.literal("§e[Компас] Ближайший выживший: §l" + nearestSameDim.getName().getString() + " §r§e(" + (int) Math.sqrt(bestSameDistSq) + " м). Подсветка на 10 сек!"));
+} else if (nearestOtherDim != null) {
+String dimName = getDimensionName(nearestOtherDim.level().dimension());
+String runnerName = nearestOtherDim.getName().getString();
+if (nearestPortalPos != null) {
+stack.set(DataComponents.LODESTONE_TRACKER, new LodestoneTracker(Optional.of(GlobalPos.of(hunterDim, nearestPortalPos)), false));
+int dist = (int) Math.sqrt(bestPortalDistSq);
+hunter.sendSystemMessage(Component.literal("§e[Компас] §l" + runnerName + " §r§eсейчас в: §6" + dimName + "§e! Портал входа: §fX: " + nearestPortalPos.getX() + ", Y: " + nearestPortalPos.getY() + ", Z: " + nearestPortalPos.getZ() + " §e(" + dist + " м). Подсветка на 10 сек!"));
+} else {
+hunter.sendSystemMessage(Component.literal("§e[Компас] §l" + runnerName + " §r§eсейчас в: §6" + dimName + "§e (координаты портала неизвестны). Подсветка на 10 сек!"));
+}
+}
+((ServerLevel) hunter.level()).playSound(null, hunter.getX(), hunter.getY(), hunter.getZ(), SoundEvents.ENDER_EYE_DEATH, SoundSource.PLAYERS, 1.0f, 1.0f);
+hunter.getCooldowns().addCooldown(stack, (int) compassCooldownTicks);
+return InteractionResult.SUCCESS;
+}
+public static void onPlayerDeath(ServerPlayer player) {
+if (!active) return;
 MinecraftServer server = ((ServerLevel) player.level()).getServer();
 if (aliveRunners.remove(player.getUUID())) {
 resetPlayerMaxHealth(player);
